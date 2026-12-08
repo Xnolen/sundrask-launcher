@@ -1,0 +1,26 @@
+; Sundrask Launcher - Godot 4 project
+
+config_version=5
+
+[application]
+
+config/name="Sundrask Launcher"
+config/description="Installs, updates and starts Sundrask."
+config/version="1.0.0"
+run/main_scene="res://main.tscn"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="sundrask-launcher"
+config/features=PackedStringArray("4.4")
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=560
+window/size/viewport_height=660
+window/size/min_width=480
+window/size/min_height=560
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
