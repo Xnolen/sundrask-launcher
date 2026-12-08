@@ -15,7 +15,7 @@ extends Control
 ## For testing before anything is published:  godot --path . -- --releases-url=http://127.0.0.1:8000/releases.json
 
 const LAUNCHER_VERSION := "1.0.0"
-const REPO := "michailpresish-eng/sundrask-launcher"
+const REPO := "Xnolen/sundrask-launcher"
 const ITCH_PAGE := "https://xnole.itch.io/sundrask"
 const SOURCE_PAGE := "https://github.com/" + REPO
 
