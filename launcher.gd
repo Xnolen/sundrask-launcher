@@ -25,6 +25,13 @@ const DOWNLOADS_DIR := "user://downloads"
 const INSTALLED_MARK := "installed.json"
 const USER_AGENT := "User-Agent: Sundrask-Launcher/" + LAUNCHER_VERSION
 
+## Your own pictures (optional): put them into the art/ folder of this project.
+## Without them the launcher shows the name in text on a plain background.
+const LOGO_FILES := ["res://art/logo.png", "res://art/logo.webp"]
+const BACKGROUND_FILES := ["res://art/background.png", "res://art/background.jpg", "res://art/background.webp"]
+## Pixel art stays sharp when it is scaled (switch off for painted pictures).
+const PIXEL_ART := true
+
 const BG := Color("15171b")
 const PANEL := Color("1f2228")
 const TEXT := Color("e8e6e1")
@@ -49,7 +56,15 @@ var _cancelled := false
 var _worker: Thread
 var _unpack_done := 0.0                      # 0..1, written by the worker thread
 
-var _list: OptionButton
+var _pick := -1                              # index in _shown
+var _picker: Button
+var _picker_title: Label
+var _picker_tags: HBoxContainer
+var _chevron: Chevron
+var _drop: PanelContainer
+var _drop_rows: VBoxContainer
+var _catcher: Control
+var _drop_tween: Tween
 var _notes: RichTextLabel
 var _bar: ProgressBar
 var _status: Label
@@ -73,6 +88,8 @@ func _ready() -> void:
 	_http_list.request_completed.connect(_on_list_done)
 	_http_file = _make_http()
 	_http_file.use_threads = true
+	_http_file.timeout = 0.0                 # a big file takes as long as it takes
+	_http_file.download_chunk_size = 262144
 	_http_file.request_completed.connect(_on_file_done)
 	_http_sum = _make_http()
 	_http_sum.request_completed.connect(_on_sum_done)
@@ -242,52 +259,54 @@ func _installed_versions() -> Array[Dictionary]:
 
 func _fill_list() -> void:
 	var keep: String = str(_cfg.get_value("launcher", "selected", ""))
-	if _list.selected >= 0 and _list.selected < _shown.size():
-		keep = str(_shown[_list.selected]["tag"])
-	_list.clear()
+	if _pick >= 0 and _pick < _shown.size():
+		keep = str(_shown[_pick]["tag"])
 	_shown.clear()
 	var newest_seen := false
 	for v in _versions:
 		if bool(v["pre"]) and not _show_tests.button_pressed and not bool(v["installed"]):
 			continue
-		var text: String = str(v["title"])
-		var marks: PackedStringArray = []
-		if bool(v["pre"]):
-			marks.append("test")
+		var marks: Array = []
 		if bool(v["installed"]):
 			marks.append("installed")
 		elif not newest_seen and bool(v["online"]):
 			marks.append("new")
+		if bool(v["pre"]):
+			marks.append("test")
 		if not bool(v["online"]) and _online:
-			marks.append("no longer online")
+			marks.append("offline")
 		if not bool(v["pre"]):
 			newest_seen = true
-		if not marks.is_empty():
-			text += "   (" + ", ".join(marks) + ")"
-		_list.add_item(text)
+		v["marks"] = marks
 		_shown.append(v)
-	var pick := 0
+	_pick = 0 if not _shown.is_empty() else -1
 	for i in _shown.size():
 		if str(_shown[i]["tag"]) == keep:
-			pick = i
-	if not _shown.is_empty():
-		_list.select(pick)
-	_on_version_picked(pick)
+			_pick = i
+	_on_version_picked(_pick)
 
 
 func _selected() -> Dictionary:
-	if _list.selected < 0 or _list.selected >= _shown.size():
+	if _pick < 0 or _pick >= _shown.size():
 		return {}
-	return _shown[_list.selected]
+	return _shown[_pick]
 
 
 func _on_version_picked(_i: int) -> void:
 	var v: Dictionary = _selected()
 	_cfg.set_value("launcher", "selected", str(v.get("tag", "")))
 	_save_cfg()
+	_show_in_picker(v)
 	if v.is_empty():
-		_notes.text = "No versions yet." if _online else ""
-		_main_button.text = "PLAY"
+		var tests := 0
+		for x in _versions:
+			if bool(x["pre"]):
+				tests += 1
+		if tests > 0:
+			_notes.text = "There are only test versions so far (%d).\nTurn on \"Show test versions\" in the settings below to see them." % tests
+		else:
+			_notes.text = "No versions yet." if _online else ""
+		_main_button.text = "Play"
 		_main_button.disabled = true
 		_delete_button.visible = false
 		return
@@ -299,22 +318,145 @@ func _on_version_picked(_i: int) -> void:
 	_refresh_button()
 
 
+# ------------------------------------------------------------------
+# The version picker: a button that unfolds the list under it
+# ------------------------------------------------------------------
+
+func _show_in_picker(v: Dictionary) -> void:
+	_picker_title.text = str(v.get("title", "No versions")) if not v.is_empty() else "No versions"
+	for c in _picker_tags.get_children():
+		c.queue_free()
+	for m in (v.get("marks", []) as Array):
+		_picker_tags.add_child(_tag(str(m)))
+
+
+func _toggle_list() -> void:
+	if _drop.visible and _drop.get_meta("open", false):
+		_close_list()
+	else:
+		_open_list()
+
+
+func _open_list() -> void:
+	if _shown.is_empty():
+		return
+	for c in _drop_rows.get_children():
+		c.queue_free()
+	for i in _shown.size():
+		_drop_rows.add_child(_row(i))
+	var r: Rect2 = _picker.get_global_rect()
+	var target: float = minf(_shown.size() * (ROW_H + 2.0) + 12.0, 300.0)
+	_drop.position = r.position + Vector2(0, r.size.y + 4.0) - get_global_rect().position
+	_drop.size = Vector2(r.size.x, 0.0)
+	_drop.modulate.a = 0.0
+	_drop.visible = true
+	_drop.set_meta("open", true)
+	_catcher.visible = true
+	_animate_list(target, 1.0, PI)
+
+
+func _close_list() -> void:
+	_drop.set_meta("open", false)
+	_catcher.visible = false
+	_animate_list(0.0, 0.0, 0.0).finished.connect(func() -> void:
+		if not _drop.get_meta("open", false):
+			_drop.visible = false)
+
+
+func _animate_list(height: float, alpha: float, turn: float) -> Tween:
+	if _drop_tween != null and _drop_tween.is_valid():
+		_drop_tween.kill()
+	_drop_tween = create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_drop_tween.tween_property(_drop, "size:y", height, 0.22)
+	_drop_tween.tween_property(_drop, "modulate:a", alpha, 0.16)
+	_drop_tween.tween_property(_chevron, "rotation", turn, 0.22)
+	return _drop_tween
+
+
+const ROW_H := 40.0
+
+func _row(i: int) -> Button:
+	var v: Dictionary = _shown[i]
+	var b := Button.new()
+	b.custom_minimum_size.y = ROW_H
+	b.focus_mode = Control.FOCUS_NONE
+	var normal: StyleBoxFlat = _box(Color(PANEL.lightened(0.06), 0.0) if i != _pick else PANEL.lightened(0.08), 0)
+	if i == _pick:
+		normal.border_width_left = 3
+		normal.border_color = ACCENT
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", _box(PANEL.lightened(0.14), 0))
+	b.add_theme_stylebox_override("pressed", _box(PANEL.lightened(0.18), 0))
+	b.pressed.connect(func() -> void:
+		_pick = i
+		_on_version_picked(i)
+		_close_list())
+	var line := HBoxContainer.new()
+	line.set_anchors_preset(Control.PRESET_FULL_RECT)
+	line.add_theme_constant_override("separation", 6)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pad := Control.new()
+	pad.custom_minimum_size.x = 8
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	line.add_child(pad)
+	var title_l := _label(str(v["title"]), 15, TEXT if bool(v["installed"]) else TEXT.darkened(0.15))
+	title_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	line.add_child(title_l)
+	for m in (v.get("marks", []) as Array):
+		line.add_child(_tag(str(m)))
+	if not bool(v["installed"]) and int(v.get("size", 0)) > 0:
+		var mb := _label(_mb(int(v["size"])), 12, DIM)
+		mb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		mb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		line.add_child(mb)
+	var pad2 := pad.duplicate()
+	line.add_child(pad2)
+	b.add_child(line)
+	return b
+
+
+## A small coloured label: installed / new / test / offline.
+func _tag(kind: String) -> Control:
+	var color: Color = {"installed": GOOD, "new": ACCENT, "test": DIM, "offline": BAD}.get(kind, DIM)
+	var p := PanelContainer.new()
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(color, 0.16)
+	st.border_color = Color(color, 0.7)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(9)
+	st.content_margin_left = 7
+	st.content_margin_right = 7
+	st.content_margin_top = 1
+	st.content_margin_bottom = 1
+	p.add_theme_stylebox_override("panel", st)
+	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var l := _label(kind, 11, color.lightened(0.2))
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(l)
+	return p
+
+
 func _refresh_button() -> void:
 	var v: Dictionary = _selected()
 	var busy: bool = not _job.is_empty()
-	_list.disabled = busy
+	_picker.disabled = busy
+	if busy and _drop.visible:
+		_close_list()
 	_delete_button.visible = not v.is_empty() and bool(v.get("installed", false)) and not busy
 	if busy:
-		_main_button.text = "CANCEL" if str(_job.get("stage", "")) == "download" else "PLEASE WAIT"
+		_main_button.text = "Cancel" if str(_job.get("stage", "")) == "download" else "Please wait"
 		_main_button.disabled = str(_job.get("stage", "")) != "download"
 		return
 	_main_button.disabled = v.is_empty()
 	if v.is_empty():
 		return
 	if bool(v["installed"]):
-		_main_button.text = "PLAY"
+		_main_button.text = "Play"
 	else:
-		_main_button.text = "INSTALL" + ("  (%s)" % _mb(int(v["size"])) if int(v["size"]) > 0 else "")
+		_main_button.text = "Install" + ("  ·  %s" % _mb(int(v["size"])) if int(v["size"]) > 0 else "")
 
 
 # ------------------------------------------------------------------
@@ -361,8 +503,8 @@ func _on_file_done(result: int, code: int, _headers: PackedStringArray, _body: P
 	if _cancelled or _job.is_empty():
 		return
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		_finish_job("The download failed (%s). Check the connection and try again." % (
-				"HTTP %d" % code if result == HTTPRequest.RESULT_SUCCESS else "error %d" % result), BAD)
+		_finish_job("The download failed: %s. Try again." % (
+				"HTTP %d" % code if result == HTTPRequest.RESULT_SUCCESS else _why(result)), BAD)
 		return
 	if str(_job["sha256"]) == "" and str(_job["sha_url"]) != "":
 		_job["stage"] = "checksum"
@@ -548,6 +690,9 @@ func _find_executable(dir: String, rel: String = "") -> String:
 			"linux":
 				if n.ends_with(".x86_64") or n.ends_with(".arm64") or n.ends_with(".x86_32"):
 					return rel.path_join(f)
+				# exported into a .zip, Godot names the game after the zip: "Sundrask" next to "Sundrask.pck"
+				if f.get_extension() == "" and FileAccess.file_exists(here.path_join(f + ".pck")):
+					return rel.path_join(f)
 	for d in DirAccess.get_directories_at(here):
 		if _platform() == "macos" and d.ends_with(".app"):
 			var bin: String = rel.path_join(d).path_join("Contents/MacOS")
@@ -611,6 +756,19 @@ func _newer(a: String, b: String) -> bool:
 	return false
 
 
+func _why(result: int) -> String:
+	match result:
+		HTTPRequest.RESULT_CANT_CONNECT, HTTPRequest.RESULT_CANT_RESOLVE, HTTPRequest.RESULT_CONNECTION_ERROR:
+			return "no connection"
+		HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			return "secure connection failed (is the system clock right?)"
+		HTTPRequest.RESULT_DOWNLOAD_FILE_CANT_OPEN, HTTPRequest.RESULT_DOWNLOAD_FILE_WRITE_ERROR:
+			return "could not write the file (is the disk full?)"
+		HTTPRequest.RESULT_TIMEOUT:
+			return "the server stopped answering"
+	return "error %d" % result
+
+
 func _mb(bytes: int) -> String:
 	return "%.0f MB" % (float(bytes) / 1048576.0) if bytes >= 10485760 else "%.1f MB" % (float(bytes) / 1048576.0)
 
@@ -645,6 +803,19 @@ func _build_ui() -> void:
 	bg.color = BG
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
+	var picture: Texture2D = _first_existing(BACKGROUND_FILES)
+	if picture != null:
+		var back := TextureRect.new()
+		back.texture = picture
+		back.set_anchors_preset(Control.PRESET_FULL_RECT)
+		back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		back.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if PIXEL_ART else CanvasItem.TEXTURE_FILTER_LINEAR
+		add_child(back)
+		var shade := ColorRect.new()          # keeps the text readable over any picture
+		shade.color = Color(BG, 0.55)
+		shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+		add_child(shade)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -655,27 +826,75 @@ func _build_ui() -> void:
 	col.add_theme_constant_override("separation", 12)
 	margin.add_child(col)
 
-	var title := Label.new()
-	title.text = "SUNDRASK"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 44)
-	title.add_theme_color_override("font_color", TEXT)
-	col.add_child(title)
-	var sub := _label("launcher", 14, DIM)
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	col.add_child(sub)
+	var logo: Texture2D = _first_existing(LOGO_FILES)
+	if logo != null:
+		var pic := TextureRect.new()
+		pic.texture = logo
+		pic.custom_minimum_size.y = 120
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if PIXEL_ART else CanvasItem.TEXTURE_FILTER_LINEAR
+		col.add_child(pic)
+	else:
+		var title := Label.new()
+		title.text = "SUNDRASK"
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		title.add_theme_font_size_override("font_size", 44)
+		title.add_theme_color_override("font_color", TEXT)
+		col.add_child(title)
+		var sub := _label("launcher", 14, DIM)
+		sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col.add_child(sub)
 
 	col.add_child(_label("Version", 14, DIM))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	col.add_child(row)
-	_list = OptionButton.new()
-	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_list.custom_minimum_size.y = 36
-	_list.item_selected.connect(_on_version_picked)
-	row.add_child(_list)
+	_picker = Button.new()
+	_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_picker.custom_minimum_size.y = 40
+	_picker.focus_mode = Control.FOCUS_NONE
+	var pick_style: StyleBoxFlat = _box(Color(PANEL, 0.92), 0)
+	pick_style.border_color = PANEL.lightened(0.18)
+	pick_style.set_border_width_all(1)
+	_picker.add_theme_stylebox_override("normal", pick_style)
+	var pick_hover: StyleBoxFlat = pick_style.duplicate()
+	pick_hover.border_color = ACCENT
+	_picker.add_theme_stylebox_override("hover", pick_hover)
+	_picker.add_theme_stylebox_override("pressed", pick_hover)
+	_picker.add_theme_stylebox_override("disabled", pick_style)
+	_picker.pressed.connect(_toggle_list)
+	row.add_child(_picker)
+	var inside := HBoxContainer.new()
+	inside.set_anchors_preset(Control.PRESET_FULL_RECT)
+	inside.add_theme_constant_override("separation", 6)
+	inside.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_picker.add_child(inside)
+	var lpad := Control.new()
+	lpad.custom_minimum_size.x = 6
+	lpad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inside.add_child(lpad)
+	_picker_title = _label("", 16, TEXT)
+	_picker_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_picker_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_picker_title.clip_text = true
+	_picker_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inside.add_child(_picker_title)
+	_picker_tags = HBoxContainer.new()
+	_picker_tags.add_theme_constant_override("separation", 4)
+	_picker_tags.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inside.add_child(_picker_tags)
+	_chevron = Chevron.new()
+	_chevron.custom_minimum_size = Vector2(30, 0)
+	_chevron.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_chevron.color = DIM
+	_chevron.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inside.add_child(_chevron)
 	_delete_button = Button.new()
 	_delete_button.text = "Delete"
+	_delete_button.flat = true
+	_delete_button.add_theme_color_override("font_color", DIM)
+	_delete_button.add_theme_color_override("font_hover_color", BAD)
 	_delete_button.tooltip_text = "Remove this version from the computer (saves are kept)"
 	_delete_button.pressed.connect(_on_delete)
 	row.add_child(_delete_button)
@@ -685,35 +904,44 @@ func _build_ui() -> void:
 	_notes.fit_content = false
 	_notes.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_notes.custom_minimum_size.y = 120
-	_notes.add_theme_stylebox_override("normal", _box(PANEL, 12))
+	_notes.add_theme_stylebox_override("normal", _box(Color(PANEL, 0.88), 14))
 	_notes.add_theme_color_override("default_color", TEXT)
 	col.add_child(_notes)
 
 	_bar = ProgressBar.new()
 	_bar.visible = false
-	_bar.custom_minimum_size.y = 18
+	_bar.custom_minimum_size.y = 6
 	_bar.show_percentage = false
-	_bar.add_theme_stylebox_override("background", _box(PANEL, 0))
+	_bar.add_theme_stylebox_override("background", _box(Color(PANEL, 0.9), 0))
 	_bar.add_theme_stylebox_override("fill", _box(ACCENT, 0))
 	col.add_child(_bar)
-	_status = _label("", 14, TEXT)
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	col.add_child(_status)
 
+	var action := HBoxContainer.new()
+	action.add_theme_constant_override("separation", 12)
+	col.add_child(action)
+	_status = _label("", 13, TEXT)
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	action.add_child(_status)
 	_main_button = Button.new()
-	_main_button.text = "PLAY"
-	_main_button.custom_minimum_size.y = 58
-	_main_button.add_theme_font_size_override("font_size", 24)
+	_main_button.text = "Play"
+	_main_button.custom_minimum_size = Vector2(150, 40)
+	_main_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_main_button.focus_mode = Control.FOCUS_NONE
+	_main_button.add_theme_font_size_override("font_size", 17)
 	_main_button.add_theme_color_override("font_color", BG)
 	_main_button.add_theme_color_override("font_hover_color", BG)
 	_main_button.add_theme_color_override("font_pressed_color", BG)
-	_main_button.add_theme_color_override("font_disabled_color", Color(BG, 0.6))
-	_main_button.add_theme_stylebox_override("normal", _box(ACCENT, 0))
-	_main_button.add_theme_stylebox_override("hover", _box(ACCENT.lightened(0.15), 0))
-	_main_button.add_theme_stylebox_override("pressed", _box(ACCENT.darkened(0.15), 0))
-	_main_button.add_theme_stylebox_override("disabled", _box(ACCENT.darkened(0.55), 0))
+	_main_button.add_theme_color_override("font_disabled_color", Color(TEXT, 0.35))
+	for st in [["normal", ACCENT], ["hover", ACCENT.lightened(0.12)], ["pressed", ACCENT.darkened(0.12)], ["disabled", Color(PANEL, 0.9)]]:
+		var sb: StyleBoxFlat = _box(st[1], 0)
+		sb.set_corner_radius_all(6)
+		sb.content_margin_left = 22
+		sb.content_margin_right = 22
+		_main_button.add_theme_stylebox_override(st[0], sb)
 	_main_button.pressed.connect(_on_main_button)
-	col.add_child(_main_button)
+	action.add_child(_main_button)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 2)
@@ -763,10 +991,43 @@ func _build_ui() -> void:
 	footer.add_child(folder)
 	col.add_child(footer)
 
+	# the unfolding list lies over everything; a click anywhere else folds it
+	_catcher = Control.new()
+	_catcher.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_catcher.visible = false
+	_catcher.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed:
+			_close_list())
+	add_child(_catcher)
+	_drop = PanelContainer.new()
+	_drop.visible = false
+	_drop.clip_contents = true
+	var drop_style: StyleBoxFlat = _box(PANEL.darkened(0.15), 4)
+	drop_style.border_color = PANEL.lightened(0.18)
+	drop_style.set_border_width_all(1)
+	drop_style.shadow_color = Color(0, 0, 0, 0.45)
+	drop_style.shadow_size = 10
+	_drop.add_theme_stylebox_override("panel", drop_style)
+	add_child(_drop)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_drop.add_child(scroll)
+	_drop_rows = VBoxContainer.new()
+	_drop_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_drop_rows.add_theme_constant_override("separation", 2)
+	scroll.add_child(_drop_rows)
+
 	_confirm = ConfirmationDialog.new()
 	_confirm.ok_button_text = "Delete"
 	_confirm.confirmed.connect(_on_delete_confirmed)
 	add_child(_confirm)
+
+
+func _first_existing(paths: Array) -> Texture2D:
+	for p in paths:
+		if ResourceLoader.exists(p):
+			return load(p) as Texture2D
+	return null
 
 
 func _label(text: String, size: int, color: Color) -> Label:
@@ -792,3 +1053,16 @@ func _box(color: Color, pad: int) -> StyleBoxFlat:
 	s.set_corner_radius_all(4)
 	s.set_content_margin_all(pad)
 	return s
+
+
+## The little arrow of the version picker (it turns when the list unfolds).
+class Chevron extends Control:
+	var color := Color.WHITE
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_RESIZED:
+			pivot_offset = size / 2.0
+
+	func _draw() -> void:
+		var c: Vector2 = size / 2.0
+		draw_polyline(PackedVector2Array([c + Vector2(-6, -3), c + Vector2(0, 3), c + Vector2(6, -3)]), color, 2.0, true)
