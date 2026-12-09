@@ -27,8 +27,8 @@ const USER_AGENT := "User-Agent: Sundrask-Launcher/" + LAUNCHER_VERSION
 
 ## Your own pictures (optional): put them into the art/ folder of this project.
 ## Without them the launcher shows the name in text on a plain background.
-const LOGO_FILES := ["res://art/logo.png", "res://art/logo.webp"]
-const BACKGROUND_FILES := ["res://art/background.png", "res://art/background.jpg", "res://art/background.webp"]
+const LOGO_FILES := ["res://art/logo.png", "res://art/logo.webp", "res://art/logo.svg"]
+const BACKGROUND_FILES := ["res://art/background.png", "res://art/background.jpg", "res://art/background.webp", "res://art/background.svg"]
 ## Pixel art stays sharp when it is scaled (switch off for painted pictures).
 const PIXEL_ART := true
 
