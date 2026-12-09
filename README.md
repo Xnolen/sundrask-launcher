@@ -1,6 +1,6 @@
 # Sundrask Launcher
 
-The launcher of [Sundrask](https://xnole.itch.io/sundrask), a generative grand strategy game.
+The launcher of [Sundrask](https://YOUR_ITCH_NAME.itch.io/sundrask), a generative grand strategy game.
 Pick a version, wait a minute, press **Play**.
 
 This repository holds the **full source code of the launcher** (the game itself is closed source)
@@ -26,6 +26,11 @@ with the version it was made in.
 | Rights | No admin rights. No services, no autostart, nothing keeps running after you close it. |
 
 The whole launcher is one file: [`launcher.gd`](launcher.gd), about 800 lines of GDScript.
+
+## Pictures
+
+The logo and the background are optional pictures in [`art/`](art/README.txt).
+Without them the launcher shows the name in text on a plain dark background.
 
 ## Build it yourself
 
