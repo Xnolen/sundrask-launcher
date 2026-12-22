@@ -503,6 +503,7 @@ func _on_file_done(result: int, code: int, _headers: PackedStringArray, _body: P
 	if _cancelled or _job.is_empty():
 		return
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		DirAccess.remove_absolute(str(_job["part"]))
 		_finish_job("The download failed: %s. Try again." % (
 				"HTTP %d" % code if result == HTTPRequest.RESULT_SUCCESS else _why(result)), BAD)
 		return
@@ -519,7 +520,9 @@ func _on_sum_done(result: int, code: int, _headers: PackedStringArray, body: Pac
 		return
 	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
 		# "sha256sum" writes "<hash>  <file name>"
-		_job["sha256"] = body.get_string_from_utf8().strip_edges().split(" ", false)[0].to_lower()
+		var words: PackedStringArray = body.get_string_from_utf8().strip_edges().split(" ", false)
+		if not words.is_empty() and words[0].length() == 64 and words[0].is_valid_hex_number():
+			_job["sha256"] = words[0].to_lower()
 	_start_unpack()
 
 
@@ -538,8 +541,10 @@ func _verify_and_unpack(job: Dictionary) -> void:
 	var expected: String = str(job["sha256"])
 	var warning := ""
 	if expected == "":
-		warning = "No checksum was published for this version."
-	elif FileAccess.get_sha256(part).to_lower() != expected:
+		DirAccess.remove_absolute(part)
+		_done_from_thread.call_deferred("No checksum was published for this version, so it cannot be checked. Not installed.", false)
+		return
+	if FileAccess.get_sha256(part).to_lower() != expected:
 		DirAccess.remove_absolute(part)
 		_done_from_thread.call_deferred("The download is damaged or was changed (the checksum does not match). It was deleted.", false)
 		return
@@ -721,7 +726,9 @@ func _safe(tag: String) -> String:
 	var out := ""
 	for ch in tag:
 		out += ch if (ch.is_valid_identifier() or ch.is_valid_int() or ch in ".-") else "_"
-	return out if out != "" else "_"
+	if out.replace(".", "") == "":            # "", "." and ".." would point at the versions folder itself or above it
+		return "_" + out
+	return out
 
 
 ## No absolute paths, no "..", no drive letters: a zip may only fill its own folder.
