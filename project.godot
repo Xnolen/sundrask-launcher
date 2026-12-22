@@ -16,7 +16,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 config/name="Sundrask Launcher"
 config/description="Installs, updates and starts Sundrask."
-config/version="1.0.0"
+config/version="1.0.1"
 run/main_scene="res://main.tscn"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="sundrask-launcher"

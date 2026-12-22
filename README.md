@@ -1,6 +1,6 @@
 # Sundrask Launcher
 
-The launcher of [Sundrask](https://YOUR_ITCH_NAME.itch.io/sundrask), a generative grand strategy game.
+The launcher of [Sundrask](https://xnole.itch.io/sundrask), a generative grand strategy game.
 Pick a version, wait a minute, press **Play**.
 
 This repository holds the **full source code of the launcher** (the game itself is closed source)
